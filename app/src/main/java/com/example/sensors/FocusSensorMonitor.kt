@@ -24,9 +24,16 @@ data class SensorTelemetry(
     val linearMotionMagnitude: Float = 0f,
     val pitchDeg: Float = 0f,
     val rollDeg: Float = 0f,
-    val faceDownAngleDeg: Float = 180f,
+    /**
+     * Angle from face-up flat:
+     * 0° = flat face-up (gz = +9.81)
+     * 90° = vertical edge
+     * 180° = flat face-down (gz = -9.81)
+     */
+    val tiltDeg: Float = 0f,
     val isFaceDown: Boolean = false,
     val isFaceUp: Boolean = true,
+    val isStill: Boolean = true,
     val ambientLux: Float? = null,
     val isProximityNear: Boolean = false
 )
@@ -98,7 +105,7 @@ class FocusSensorMonitor(context: Context) : SensorEventListener {
                     filteredGravity[2] = az
                     hasGravityFilterInitialized = true
                 } else {
-                    val alpha = 0.82f
+                    val alpha = 0.80f
                     filteredGravity[0] = alpha * filteredGravity[0] + (1f - alpha) * ax
                     filteredGravity[1] = alpha * filteredGravity[1] + (1f - alpha) * ay
                     filteredGravity[2] = alpha * filteredGravity[2] + (1f - alpha) * az
@@ -117,7 +124,10 @@ class FocusSensorMonitor(context: Context) : SensorEventListener {
                     val ly = ay - filteredGravity[1]
                     val lz = az - filteredGravity[2]
                     val mag = sqrt(lx * lx + ly * ly + lz * lz)
-                    _telemetry.value = _telemetry.value.copy(linearMotionMagnitude = mag)
+                    _telemetry.value = _telemetry.value.copy(
+                        linearMotionMagnitude = mag,
+                        isStill = mag < STILL_MOTION_THRESHOLD
+                    )
                 }
             }
 
@@ -126,7 +136,10 @@ class FocusSensorMonitor(context: Context) : SensorEventListener {
                 val ly = event.values[1]
                 val lz = event.values[2]
                 val mag = sqrt(lx * lx + ly * ly + lz * lz)
-                _telemetry.value = _telemetry.value.copy(linearMotionMagnitude = mag)
+                _telemetry.value = _telemetry.value.copy(
+                    linearMotionMagnitude = mag,
+                    isStill = mag < STILL_MOTION_THRESHOLD
+                )
             }
 
             Sensor.TYPE_LIGHT -> {
@@ -145,13 +158,15 @@ class FocusSensorMonitor(context: Context) : SensorEventListener {
 
     private fun updateOrientationFromGravity(gx: Float, gy: Float, gz: Float) {
         val gMag = sqrt(gx * gx + gy * gy + gz * gz).coerceAtLeast(0.01f)
-        val normalizedDown = (-gz / gMag).coerceIn(-1f, 1f)
-        val faceDownAngle = (acos(normalizedDown) * 180.0 / PI).toFloat()
+        // +Z is face-up (0°), -Z is face-down (180°)
+        val normalizedUp = (gz / gMag).coerceIn(-1f, 1f)
+        val tiltDeg = (acos(normalizedUp) * 180.0 / PI).toFloat()
         val pitch = (atan2(gy.toDouble(), hypot(gx.toDouble(), gz.toDouble())) * 180.0 / PI).toFloat()
         val roll = (atan2(gx.toDouble(), gz.toDouble()) * 180.0 / PI).toFloat()
 
-        val faceDown = gz < -7.4f && hypot(gx, gy) < 4.8f
-        val faceUp = gz > 2.4f
+        // Primary face-down criterion: z-axis gravity below -7 m/s² OR tilt > 140°
+        val faceDown = gz < FACE_DOWN_GZ_THRESHOLD || tiltDeg > FACE_DOWN_TILT_THRESHOLD
+        val faceUp = gz > 2.4f || tiltDeg < 75f
 
         _telemetry.value = _telemetry.value.copy(
             gravityX = gx,
@@ -159,9 +174,16 @@ class FocusSensorMonitor(context: Context) : SensorEventListener {
             gravityZ = gz,
             pitchDeg = pitch,
             rollDeg = roll,
-            faceDownAngleDeg = faceDownAngle,
+            tiltDeg = tiltDeg,
             isFaceDown = faceDown,
             isFaceUp = faceUp
         )
+    }
+
+    companion object {
+        const val FACE_DOWN_GZ_THRESHOLD = -7.0f
+        const val FACE_DOWN_TILT_THRESHOLD = 140f
+        const val STILL_MOTION_THRESHOLD = 1.5f
+        const val VIOLATION_MOTION_THRESHOLD = 2.3f
     }
 }

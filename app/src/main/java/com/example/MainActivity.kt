@@ -26,6 +26,7 @@ import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LockedInScreen
 import com.example.ui.screens.PlaceZoneScreen
 import com.example.ui.screens.SessionCompleteScreen
+import com.example.ui.screens.SettingsSheet
 import com.example.ui.screens.ViolationScreen
 import com.example.ui.screens.WalletSheet
 import com.example.ui.theme.FocusZoneTheme
@@ -113,6 +114,7 @@ fun FocusZoneApp(
                         }
                     },
                     onOpenWallet = viewModel::openWalletSheet,
+                    onOpenSettings = viewModel::openSettingsSheet,
                     onDismissPermissions = viewModel::dismissPermissionExplainer,
                     onRequestCameraAndContinue = {
                         cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
@@ -128,10 +130,13 @@ fun FocusZoneApp(
                 PlaceZoneScreen(
                     zoneTransform = uiState.zoneTransform,
                     telemetry = telemetry,
-                    cameraLuma = uiState.cameraLuma,
+                    faceDownHoldSeconds = uiState.faceDownHoldSeconds,
+                    showPlacementHint = uiState.showPlacementHint,
+                    simulateFaceDown = uiState.simulateFaceDown,
                     cameraAvailable = uiState.cameraAvailable,
                     onTransformGesture = viewModel::updateZoneTransform,
                     onResetZone = viewModel::resetZoneTransform,
+                    onStartManually = viewModel::startManually,
                     onCameraLuma = viewModel::onCameraLumaChanged,
                     onCameraUnavailable = viewModel::onCameraUnavailable,
                     onClose = viewModel::exitToHome
@@ -149,6 +154,7 @@ fun FocusZoneApp(
                 ActiveSessionScreen(
                     uiState = uiState,
                     onTogglePause = viewModel::togglePause,
+                    onSimulateViolation = viewModel::simulateViolationForTesting,
                     onEndSession = viewModel::finishEarlyAndExit
                 )
             }
@@ -182,6 +188,15 @@ fun FocusZoneApp(
             recentPasses = recentPasses,
             onRedeem = viewModel::redeemPass,
             onDismiss = viewModel::dismissWalletSheet
+        )
+    }
+
+    if (uiState.showSettingsSheet) {
+        SettingsSheet(
+            simulateFaceDown = uiState.simulateFaceDown,
+            telemetry = telemetry,
+            onToggleSimulateFaceDown = viewModel::setSimulateFaceDown,
+            onDismiss = viewModel::dismissSettingsSheet
         )
     }
 }

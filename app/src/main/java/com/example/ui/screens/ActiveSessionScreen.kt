@@ -76,6 +76,7 @@ import com.example.ui.theme.TextSecondary
 fun ActiveSessionScreen(
     uiState: FocusUiState,
     onTogglePause: () -> Unit,
+    onSimulateViolation: () -> Unit,
     onEndSession: () -> Unit
 ) {
     var showEndConfirm by remember { mutableStateOf(false) }
@@ -272,6 +273,25 @@ fun ActiveSessionScreen(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
+                }
+
+                if (uiState.simulateFaceDown && !uiState.isPaused) {
+                    OutlinedButton(
+                        onClick = onSimulateViolation,
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .height(48.dp)
+                            .testTag("simulate_violation_button")
+                    ) {
+                        Text(
+                            text = "Simulate Movement Violation (Test)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = AmberWarning
+                        )
+                    }
                 }
 
                 OutlinedButton(

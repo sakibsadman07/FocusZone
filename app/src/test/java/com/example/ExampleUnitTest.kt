@@ -5,6 +5,7 @@ import com.example.data.FocusRepository
 import com.example.data.FocusSessionEntity
 import com.example.data.UserWalletEntity
 import com.example.data.WalletPassEntity
+import com.example.sensors.FocusSensorMonitor
 import com.example.ui.formatCredits
 import com.example.ui.formatDurationBadge
 import com.example.ui.formatTimer
@@ -88,5 +89,18 @@ class ExampleUnitTest {
         assertEquals("29:58", formatTimer(1798))
         assertEquals("1h 30m", formatDurationBadge(90))
         assertEquals("674.04", formatCredits(674.04))
+    }
+
+    @Test
+    fun faceDownTiltCalculationMatchesGravityDirection() {
+        // Face-up (+9.81) -> 0 deg; Face-down (-9.81) -> 180 deg; -7.5 m/s^2 -> ~140 deg
+        val tiltFaceUp = kotlin.math.acos(1.0) * 180.0 / kotlin.math.PI
+        val tiltFaceDown = kotlin.math.acos(-1.0) * 180.0 / kotlin.math.PI
+        val tiltAtMinus7_6 = kotlin.math.acos(-7.6 / 9.81) * 180.0 / kotlin.math.PI
+
+        assertEquals(0.0, tiltFaceUp, 0.01)
+        assertEquals(180.0, tiltFaceDown, 0.01)
+        assertTrue(tiltAtMinus7_6 > FocusSensorMonitor.FACE_DOWN_TILT_THRESHOLD)
+        assertEquals(-7.0f, FocusSensorMonitor.FACE_DOWN_GZ_THRESHOLD, 0.01f)
     }
 }

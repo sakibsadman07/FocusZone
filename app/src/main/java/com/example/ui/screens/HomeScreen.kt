@@ -38,12 +38,14 @@ import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Sensors
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -95,6 +97,7 @@ fun HomeScreen(
     onSelectCustomMinutes: (Int) -> Unit,
     onStartClick: () -> Unit,
     onOpenWallet: () -> Unit,
+    onOpenSettings: () -> Unit,
     onDismissPermissions: () -> Unit,
     onRequestCameraAndContinue: () -> Unit,
     onContinueWithoutCamera: () -> Unit
@@ -124,7 +127,8 @@ fun HomeScreen(
             item {
                 HomeHeader(
                     streak = wallet.currentStreak,
-                    totalFocusedSeconds = wallet.totalFocusedSeconds
+                    totalFocusedSeconds = wallet.totalFocusedSeconds,
+                    onOpenSettings = onOpenSettings
                 )
             }
 
@@ -189,7 +193,8 @@ fun HomeScreen(
 @Composable
 private fun HomeHeader(
     streak: Int,
-    totalFocusedSeconds: Long
+    totalFocusedSeconds: Long,
+    onOpenSettings: () -> Unit
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -231,30 +236,54 @@ private fun HomeHeader(
             }
         }
 
-        Surface(
-            shape = RoundedCornerShape(50),
-            color = ElevatedSurface,
-            border = BorderStroke(
-                1.dp,
-                if (streak > 0) AmberWarning.copy(alpha = 0.5f) else SurfaceStroke
-            )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = ElevatedSurface,
+                border = BorderStroke(
+                    1.dp,
+                    if (streak > 0) AmberWarning.copy(alpha = 0.5f) else SurfaceStroke
+                )
             ) {
-                Icon(
-                    imageVector = Icons.Default.LocalFireDepartment,
-                    contentDescription = "Focus streak",
-                    tint = if (streak > 0) AmberWarning else TextMuted,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "${streak}d streak",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (streak > 0) TextPrimary else TextSecondary
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.LocalFireDepartment,
+                        contentDescription = "Focus streak",
+                        tint = if (streak > 0) AmberWarning else TextMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "${streak}d",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (streak > 0) TextPrimary else TextSecondary
+                    )
+                }
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = ElevatedSurface,
+                border = BorderStroke(1.dp, SurfaceStroke)
+            ) {
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("open_settings_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "Open Settings",
+                        tint = TextPrimary
+                    )
+                }
             }
         }
     }

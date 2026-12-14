@@ -8,6 +8,11 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -19,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -28,8 +34,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Sensors
+import androidx.compose.material.icons.filled.TipsAndUpdates
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -46,7 +55,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -54,13 +67,17 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.sensors.SensorTelemetry
 import com.example.ui.ZoneTransform
 import com.example.ui.components.FocusZone3dBox
-import com.example.ui.theme.CyanAccent
+import com.example.ui.theme.AmberWarning
+import com.example.ui.theme.CrimsonViolation
 import com.example.ui.theme.ElectricBlue
-import com.example.ui.theme.ElectricBlueBright
+import com.example.ui.theme.ElevatedSurface
+import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianDeep
+import com.example.ui.theme.SurfaceStroke
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
@@ -68,10 +85,13 @@ import kotlin.math.roundToInt
 fun PlaceZoneScreen(
     zoneTransform: ZoneTransform,
     telemetry: SensorTelemetry,
-    cameraLuma: Float,
+    faceDownHoldSeconds: Float,
+    showPlacementHint: Boolean,
+    simulateFaceDown: Boolean,
     cameraAvailable: Boolean,
     onTransformGesture: (Float, Float, Float, Float) -> Unit,
     onResetZone: () -> Unit,
+    onStartManually: () -> Unit,
     onCameraLuma: (Float) -> Unit,
     onCameraUnavailable: () -> Unit,
     onClose: () -> Unit
@@ -85,6 +105,10 @@ fun PlaceZoneScreen(
             Manifest.permission.CAMERA
         ) == PackageManager.PERMISSION_GRANTED
     }
+
+    val effectiveFaceDown = simulateFaceDown || telemetry.isFaceDown
+    val effectiveStill = simulateFaceDown || telemetry.isStill
+    val effectiveTilt = if (simulateFaceDown) 180 else telemetry.tiltDeg.roundToInt()
 
     Box(
         modifier = Modifier
@@ -108,9 +132,9 @@ fun PlaceZoneScreen(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            Color.Black.copy(alpha = 0.55f),
+                            Color.Black.copy(alpha = 0.58f),
                             Color.Transparent,
-                            Color.Black.copy(alpha = 0.65f)
+                            Color.Black.copy(alpha = 0.72f)
                         )
                     )
                 )
@@ -125,112 +149,218 @@ fun PlaceZoneScreen(
                 transform = zoneTransform,
                 sensorPitchDeg = telemetry.pitchDeg,
                 sensorRollDeg = telemetry.rollDeg,
-                isFaceDownReady = telemetry.isFaceDown,
+                isFaceDownReady = effectiveFaceDown && effectiveStill,
                 onTransformGesture = onTransformGesture
             )
         }
 
-        // Top HUD + Bottom Instructions respecting safe areas
+        // Top HUD + Bottom Controls respecting safe areas
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = ObsidianBg.copy(alpha = 0.78f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
-                        onClick = onClose,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("close_place_zone_button")
+                    Surface(
+                        shape = CircleShape,
+                        color = ObsidianBg.copy(alpha = 0.82f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close Place Zone",
-                            tint = Color.White
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = ObsidianBg.copy(alpha = 0.78f),
-                    border = BorderStroke(
-                        1.dp,
-                        if (telemetry.isFaceDown) CyanAccent else ElectricBlue.copy(alpha = 0.5f)
-                    )
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Sensors,
-                            contentDescription = null,
-                            tint = if (telemetry.isFaceDown) CyanAccent else ElectricBlueBright,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        val statusText = if (telemetry.isFaceDown) {
-                            "Face-down detected • Locking..."
-                        } else if (telemetry.hasAccelerometer) {
-                            "Tilt ${telemetry.faceDownAngleDeg.roundToInt()}° • Luma ${cameraLuma.roundToInt()}"
-                        } else {
-                            "AR Zone Active"
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("close_place_zone_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close Place Zone",
+                                tint = Color.White
+                            )
                         }
-                        Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextPrimary
-                        )
+                    }
+
+                    LiveSensorDebugPill(
+                        tiltDeg = effectiveTilt,
+                        isFaceDown = effectiveFaceDown,
+                        isStill = effectiveStill,
+                        holdSeconds = faceDownHoldSeconds,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 8.dp)
+                    )
+
+                    Surface(
+                        shape = CircleShape,
+                        color = ObsidianBg.copy(alpha = 0.82f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+                    ) {
+                        IconButton(
+                            onClick = onResetZone,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("reset_zone_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Reset Zone Position",
+                                tint = Color.White
+                            )
+                        }
                     }
                 }
 
-                Surface(
-                    shape = CircleShape,
-                    color = ObsidianBg.copy(alpha = 0.78f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+                AnimatedVisibility(
+                    visible = showPlacementHint,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
                 ) {
-                    IconButton(
-                        onClick = onResetZone,
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = AmberWarning.copy(alpha = 0.18f),
+                        border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.65f)),
                         modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("reset_zone_button")
+                            .fillMaxWidth()
+                            .testTag("placement_hint_banner")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Reset Zone Position",
-                            tint = Color.White
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.TipsAndUpdates,
+                                contentDescription = null,
+                                tint = AmberWarning,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Place your phone flat, screen down, on a hard surface.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = ObsidianBg.copy(alpha = 0.84f),
-                border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth()
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "Focus zone placed. Drag to reposition. Pinch to resize. Rotate to align. Place your phone face-down inside to begin.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextPrimary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
-                )
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = ObsidianBg.copy(alpha = 0.84f),
+                    border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Focus zone placed. Drag to reposition. Pinch to resize. Rotate to align. Place your phone face-down inside to begin.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextPrimary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
+                }
+
+                Button(
+                    onClick = onStartManually,
+                    shape = RoundedCornerShape(18.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ElevatedSurface.copy(alpha = 0.94f),
+                        contentColor = TextPrimary
+                    ),
+                    border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("start_manually_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        tint = ElectricBlue,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Start manually",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun LiveSensorDebugPill(
+    tiltDeg: Int,
+    isFaceDown: Boolean,
+    isStill: Boolean,
+    holdSeconds: Float,
+    modifier: Modifier = Modifier
+) {
+    val allPassing = isFaceDown && isStill
+    val borderColor = when {
+        allPassing -> EmeraldSuccess
+        isFaceDown || isStill -> AmberWarning.copy(alpha = 0.7f)
+        else -> CrimsonViolation.copy(alpha = 0.8f)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = ObsidianBg.copy(alpha = 0.86f),
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier.testTag("sensor_debug_pill")
+    ) {
+        val holdFormatted = String.format(Locale.US, "%.1f", holdSeconds)
+        val annotated = buildAnnotatedString {
+            withStyle(SpanStyle(color = if (isFaceDown) EmeraldSuccess else CrimsonViolation, fontWeight = FontWeight.SemiBold)) {
+                append("Tilt ${tiltDeg}° ")
+                append(if (isFaceDown) "✓" else "✗ need 140°+")
+            }
+            withStyle(SpanStyle(color = TextSecondary)) {
+                append(" | ")
+            }
+            withStyle(SpanStyle(color = if (isStill) EmeraldSuccess else CrimsonViolation, fontWeight = FontWeight.SemiBold)) {
+                append("Still ")
+                append(if (isStill) "✓" else "✗")
+            }
+            withStyle(SpanStyle(color = TextSecondary)) {
+                append(" | ")
+            }
+            withStyle(
+                SpanStyle(
+                    color = if (holdSeconds > 0f) EmeraldSuccess else TextSecondary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            ) {
+                append("Hold ${holdFormatted}s/1.5s")
+            }
+        }
+
+        Text(
+            text = annotated,
+            style = MaterialTheme.typography.labelSmall,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 9.dp)
+        )
     }
 }
 
@@ -364,7 +494,7 @@ private fun OpticalRadarFallbackBackground(modifier: Modifier = Modifier) {
             }
         }
         Text(
-            text = "Camera feed unavailable • Motion sensors active",
+            text = "Camera feed off • Accelerometer active",
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary,
             modifier = Modifier
