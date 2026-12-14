@@ -1,0 +1,6 @@
+{
+  "name": "FocusZone",
+  "description": "AR-style spatial focus timer where placing your phone face-down in a virtual zone earns Screen Time credits.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
