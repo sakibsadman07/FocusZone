@@ -9,181 +9,194 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.acos
-import kotlin.math.atan2
-import kotlin.math.hypot
+import kotlin.math.sign
 import kotlin.math.sqrt
 
 data class SensorTelemetry(
     val hasAccelerometer: Boolean = false,
-    val hasLightSensor: Boolean = false,
-    val hasProximitySensor: Boolean = false,
-    val gravityX: Float = 0f,
-    val gravityY: Float = 0f,
-    val gravityZ: Float = 9.81f,
-    val linearMotionMagnitude: Float = 0f,
+    val sensorPermissionState: String = "Checking...",
+    val hasReceivedReading: Boolean = false,
+    val rawX: Float = 0f,
+    val rawY: Float = 0f,
+    val rawZ: Float = 0f,
+    val tiltDeg: Float = 0f,
+    val faceUpBaselineZ: Float? = null,
+    val linearDelta: Float = 0f,
     val pitchDeg: Float = 0f,
     val rollDeg: Float = 0f,
-    /**
-     * Angle from face-up flat:
-     * 0° = flat face-up (gz = +9.81)
-     * 90° = vertical edge
-     * 180° = flat face-down (gz = -9.81)
-     */
-    val tiltDeg: Float = 0f,
     val isFaceDown: Boolean = false,
-    val isFaceUp: Boolean = true,
-    val isStill: Boolean = true,
-    val ambientLux: Float? = null,
-    val isProximityNear: Boolean = false
+    val isFaceUp: Boolean = false
 )
 
-class FocusSensorMonitor(context: Context) : SensorEventListener {
+class FocusSensorMonitor(
+    context: Context,
+    private val onError: (String) -> Unit = {}
+) : SensorEventListener {
 
-    private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
-
-    private val accelerometer: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-    private val gravitySensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
-    private val linearAccelSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
-    private val lightSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_LIGHT)
-    private val proximitySensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY)
+    private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    private val accelerometer: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    private val fallbackGravity: Sensor? = if (accelerometer == null) {
+        sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+    } else {
+        null
+    }
+    private val activeSensor: Sensor? = accelerometer ?: fallbackGravity
 
     private val _telemetry = MutableStateFlow(
         SensorTelemetry(
-            hasAccelerometer = accelerometer != null || gravitySensor != null,
-            hasLightSensor = lightSensor != null,
-            hasProximitySensor = proximitySensor != null
+            hasAccelerometer = activeSensor != null,
+            sensorPermissionState = if (activeSensor != null) "Granted (Android SensorManager)" else "Unavailable (No accelerometer)"
         )
     )
     val telemetry: StateFlow<SensorTelemetry> = _telemetry.asStateFlow()
 
-    private var filteredGravity = floatArrayOf(0f, 0f, 9.81f)
-    private var hasGravityFilterInitialized = false
+    private var prevX: Float? = null
+    private var prevY: Float? = null
+    private var prevZ: Float? = null
+    private var faceUpBaselineZ: Float? = null
     private var isListening = false
+
+    fun resetCalibration() {
+        faceUpBaselineZ = null
+        prevX = null
+        prevY = null
+        prevZ = null
+        _telemetry.value = _telemetry.value.copy(
+            faceUpBaselineZ = null,
+            hasReceivedReading = false,
+            isFaceDown = false,
+            isFaceUp = false,
+            linearDelta = 0f
+        )
+    }
 
     fun start() {
         if (isListening) return
-        isListening = true
-        gravitySensor?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+        val manager = sensorManager
+        val sensor = activeSensor
+        if (manager == null || sensor == null) {
+            _telemetry.value = _telemetry.value.copy(
+                hasAccelerometer = false,
+                sensorPermissionState = "Unavailable / Blocked"
+            )
+            onError("Accelerometer sensor unavailable on this device or preview.")
+            return
         }
-        accelerometer?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
-        }
-        linearAccelSensor?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
-        }
-        lightSensor?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
-        }
-        proximitySensor?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+
+        try {
+            val registered = manager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
+            isListening = registered
+            _telemetry.value = _telemetry.value.copy(
+                hasAccelerometer = true,
+                sensorPermissionState = if (registered) "Granted (Active)" else "Denied / Failed to register"
+            )
+            if (!registered) {
+                onError("SensorManager.registerListener returned false for accelerometer.")
+            }
+        } catch (t: Throwable) {
+            isListening = false
+            _telemetry.value = _telemetry.value.copy(
+                sensorPermissionState = "Error: ${t.javaClass.simpleName}"
+            )
+            onError("Failed to start accelerometer: ${t.message ?: t.javaClass.simpleName}")
         }
     }
 
     fun stop() {
         if (!isListening) return
         isListening = false
-        sensorManager.unregisterListener(this)
-        hasGravityFilterInitialized = false
+        try {
+            sensorManager?.unregisterListener(this)
+        } catch (t: Throwable) {
+            onError("Failed to stop accelerometer: ${t.message ?: t.javaClass.simpleName}")
+        }
     }
 
     override fun onSensorChanged(event: SensorEvent) {
-        when (event.sensor.type) {
-            Sensor.TYPE_GRAVITY -> {
-                updateOrientationFromGravity(event.values[0], event.values[1], event.values[2])
+        try {
+            val x = event.values.getOrNull(0) ?: return
+            val y = event.values.getOrNull(1) ?: return
+            val z = event.values.getOrNull(2) ?: return
+
+            // Compute sample-to-sample movement delta for violation detection
+            val delta = if (prevX != null && prevY != null && prevZ != null) {
+                val dx = x - prevX!!
+                val dy = y - prevY!!
+                val dz = z - prevZ!!
+                sqrt(dx * dx + dy * dy + dz * dz)
+            } else {
+                0f
+            }
+            prevX = x
+            prevY = y
+            prevZ = z
+
+            // Auto-calibrate face-up baseline once on Place Zone while phone is steady and face-up
+            if (faceUpBaselineZ == null && abs(z) > BASELINE_CAPTURE_MIN_Z && delta < 2.0f) {
+                faceUpBaselineZ = z
             }
 
-            Sensor.TYPE_ACCELEROMETER -> {
-                val ax = event.values[0]
-                val ay = event.values[1]
-                val az = event.values[2]
+            val gMag = sqrt(x * x + y * y + z * z).coerceAtLeast(0.01f)
+            val normalizedZ = (z / gMag).coerceIn(-1f, 1f)
+            val tiltDeg = (acos(normalizedZ) * 180.0 / PI).toFloat()
 
-                if (!hasGravityFilterInitialized) {
-                    filteredGravity[0] = ax
-                    filteredGravity[1] = ay
-                    filteredGravity[2] = az
-                    hasGravityFilterInitialized = true
-                } else {
-                    val alpha = 0.80f
-                    filteredGravity[0] = alpha * filteredGravity[0] + (1f - alpha) * ax
-                    filteredGravity[1] = alpha * filteredGravity[1] + (1f - alpha) * ay
-                    filteredGravity[2] = alpha * filteredGravity[2] + (1f - alpha) * az
-                }
+            val pitchDeg = (kotlin.math.atan2(y.toDouble(), kotlin.math.hypot(x.toDouble(), z.toDouble())) * 180.0 / PI).toFloat()
+            val rollDeg = (kotlin.math.atan2(x.toDouble(), z.toDouble()) * 180.0 / PI).toFloat()
 
-                if (gravitySensor == null) {
-                    updateOrientationFromGravity(
-                        filteredGravity[0],
-                        filteredGravity[1],
-                        filteredGravity[2]
-                    )
-                }
+            val isFaceDown = evaluateFaceDown(z = z, baselineZ = faceUpBaselineZ)
+            val isFaceUp = evaluateFaceUp(z = z, baselineZ = faceUpBaselineZ)
 
-                if (linearAccelSensor == null) {
-                    val lx = ax - filteredGravity[0]
-                    val ly = ay - filteredGravity[1]
-                    val lz = az - filteredGravity[2]
-                    val mag = sqrt(lx * lx + ly * ly + lz * lz)
-                    _telemetry.value = _telemetry.value.copy(
-                        linearMotionMagnitude = mag,
-                        isStill = mag < STILL_MOTION_THRESHOLD
-                    )
-                }
-            }
-
-            Sensor.TYPE_LINEAR_ACCELERATION -> {
-                val lx = event.values[0]
-                val ly = event.values[1]
-                val lz = event.values[2]
-                val mag = sqrt(lx * lx + ly * ly + lz * lz)
-                _telemetry.value = _telemetry.value.copy(
-                    linearMotionMagnitude = mag,
-                    isStill = mag < STILL_MOTION_THRESHOLD
-                )
-            }
-
-            Sensor.TYPE_LIGHT -> {
-                _telemetry.value = _telemetry.value.copy(ambientLux = event.values[0])
-            }
-
-            Sensor.TYPE_PROXIMITY -> {
-                val maxRange = event.sensor.maximumRange
-                val isNear = event.values[0] < maxRange && event.values[0] < 3.5f
-                _telemetry.value = _telemetry.value.copy(isProximityNear = isNear)
-            }
+            _telemetry.value = _telemetry.value.copy(
+                hasAccelerometer = true,
+                sensorPermissionState = "Granted (Active)",
+                hasReceivedReading = true,
+                rawX = x,
+                rawY = y,
+                rawZ = z,
+                tiltDeg = tiltDeg,
+                faceUpBaselineZ = faceUpBaselineZ,
+                linearDelta = delta,
+                pitchDeg = pitchDeg,
+                rollDeg = rollDeg,
+                isFaceDown = isFaceDown,
+                isFaceUp = isFaceUp
+            )
+        } catch (t: Throwable) {
+            onError("Sensor read error: ${t.message ?: t.javaClass.simpleName}")
         }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
-    private fun updateOrientationFromGravity(gx: Float, gy: Float, gz: Float) {
-        val gMag = sqrt(gx * gx + gy * gy + gz * gz).coerceAtLeast(0.01f)
-        // +Z is face-up (0°), -Z is face-down (180°)
-        val normalizedUp = (gz / gMag).coerceIn(-1f, 1f)
-        val tiltDeg = (acos(normalizedUp) * 180.0 / PI).toFloat()
-        val pitch = (atan2(gy.toDouble(), hypot(gx.toDouble(), gz.toDouble())) * 180.0 / PI).toFloat()
-        val roll = (atan2(gx.toDouble(), gz.toDouble()) * 180.0 / PI).toFloat()
-
-        // Primary face-down criterion: z-axis gravity below -7 m/s² OR tilt > 140°
-        val faceDown = gz < FACE_DOWN_GZ_THRESHOLD || tiltDeg > FACE_DOWN_TILT_THRESHOLD
-        val faceUp = gz > 2.4f || tiltDeg < 75f
-
-        _telemetry.value = _telemetry.value.copy(
-            gravityX = gx,
-            gravityY = gy,
-            gravityZ = gz,
-            pitchDeg = pitch,
-            rollDeg = roll,
-            tiltDeg = tiltDeg,
-            isFaceDown = faceDown,
-            isFaceUp = faceUp
-        )
-    }
-
     companion object {
-        const val FACE_DOWN_GZ_THRESHOLD = -7.0f
-        const val FACE_DOWN_TILT_THRESHOLD = 140f
-        const val STILL_MOTION_THRESHOLD = 1.5f
-        const val VIOLATION_MOTION_THRESHOLD = 2.3f
+        const val FACE_DOWN_Z_THRESHOLD = -6.0f
+        const val FLIPPED_ABS_Z_THRESHOLD = 6.0f
+        const val BASELINE_CAPTURE_MIN_Z = 4.0f
+        const val VIOLATION_DELTA_THRESHOLD = 2.8f
+
+        /**
+         * Primary face-down check:
+         * 1. Standard Android accelerometer z < -6.0 m/s^2, OR
+         * 2. Sign flipped compared to the auto-calibrated face-up baseline with |z| > 6.0 m/s^2.
+         */
+        fun evaluateFaceDown(z: Float, baselineZ: Float?): Boolean {
+            if (z < FACE_DOWN_Z_THRESHOLD) return true
+            if (baselineZ != null && abs(baselineZ) > BASELINE_CAPTURE_MIN_Z) {
+                val flipped = sign(z) != sign(baselineZ) && sign(z) != 0f
+                if (flipped && abs(z) > FLIPPED_ABS_Z_THRESHOLD) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        fun evaluateFaceUp(z: Float, baselineZ: Float?): Boolean {
+            if (baselineZ != null && abs(baselineZ) > BASELINE_CAPTURE_MIN_Z) {
+                return sign(z) == sign(baselineZ) && abs(z) > 4.5f
+            }
+            return z > 4.5f
+        }
     }
 }

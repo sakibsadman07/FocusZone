@@ -72,6 +72,7 @@ fun FocusZoneApp(
         if (granted) {
             viewModel.startPlaceZone()
         } else {
+            viewModel.logError("Camera permission denied; running without camera feed.")
             viewModel.onCameraUnavailable()
             viewModel.startPlaceZone()
         }
@@ -83,15 +84,22 @@ fun FocusZoneApp(
         (uiState.screen is FocusScreen.Violation && !(uiState.screen as FocusScreen.Violation).failed)
 
     DisposableEffect(keepScreenOn) {
-        onKeepScreenOnChanged(keepScreenOn)
+        try {
+            onKeepScreenOnChanged(keepScreenOn)
+        } catch (t: Throwable) {
+            viewModel.logError("KeepScreenOn error: ${t.message ?: t.javaClass.simpleName}")
+        }
         onDispose {
-            onKeepScreenOnChanged(false)
+            try {
+                onKeepScreenOnChanged(false)
+            } catch (_: Throwable) {
+            }
         }
     }
 
     Crossfade(
         targetState = uiState.screen,
-        animationSpec = tween(durationMillis = 280),
+        animationSpec = tween(durationMillis = 240),
         label = "screenTransition"
     ) { screen ->
         when (screen) {
@@ -132,13 +140,17 @@ fun FocusZoneApp(
                     telemetry = telemetry,
                     faceDownHoldSeconds = uiState.faceDownHoldSeconds,
                     showPlacementHint = uiState.showPlacementHint,
+                    sensorsBlockedOrMissing = uiState.sensorsBlockedOrMissing,
+                    showDebugPanel = uiState.showDebugPanel,
                     simulateFaceDown = uiState.simulateFaceDown,
                     cameraAvailable = uiState.cameraAvailable,
+                    recentErrors = uiState.recentErrors,
+                    onTopPillTap = viewModel::onTopPillTapped,
                     onTransformGesture = viewModel::updateZoneTransform,
                     onResetZone = viewModel::resetZoneTransform,
                     onStartManually = viewModel::startManually,
-                    onCameraLuma = viewModel::onCameraLumaChanged,
                     onCameraUnavailable = viewModel::onCameraUnavailable,
+                    onLogError = viewModel::logError,
                     onClose = viewModel::exitToHome
                 )
             }

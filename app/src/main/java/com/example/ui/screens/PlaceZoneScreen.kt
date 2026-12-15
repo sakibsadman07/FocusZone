@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
@@ -16,6 +15,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,12 +33,15 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.TipsAndUpdates
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +53,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -68,7 +72,9 @@ import com.example.sensors.SensorTelemetry
 import com.example.ui.ZoneTransform
 import com.example.ui.components.FocusZone3dBox
 import com.example.ui.theme.AmberWarning
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.CrimsonViolation
+import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElevatedSurface
 import com.example.ui.theme.EmeraldSuccess
@@ -78,7 +84,6 @@ import com.example.ui.theme.SurfaceStroke
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import java.util.Locale
-import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 @Composable
@@ -87,13 +92,17 @@ fun PlaceZoneScreen(
     telemetry: SensorTelemetry,
     faceDownHoldSeconds: Float,
     showPlacementHint: Boolean,
+    sensorsBlockedOrMissing: Boolean,
+    showDebugPanel: Boolean,
     simulateFaceDown: Boolean,
     cameraAvailable: Boolean,
+    recentErrors: List<String>,
+    onTopPillTap: () -> Unit,
     onTransformGesture: (Float, Float, Float, Float) -> Unit,
     onResetZone: () -> Unit,
     onStartManually: () -> Unit,
-    onCameraLuma: (Float) -> Unit,
     onCameraUnavailable: () -> Unit,
+    onLogError: (String) -> Unit,
     onClose: () -> Unit
 ) {
     BackHandler(onBack = onClose)
@@ -107,8 +116,10 @@ fun PlaceZoneScreen(
     }
 
     val effectiveFaceDown = simulateFaceDown || telemetry.isFaceDown
-    val effectiveStill = simulateFaceDown || telemetry.isStill
     val effectiveTilt = if (simulateFaceDown) 180 else telemetry.tiltDeg.roundToInt()
+    val effectiveX = if (simulateFaceDown) 0f else telemetry.rawX
+    val effectiveY = if (simulateFaceDown) 0f else telemetry.rawY
+    val effectiveZ = if (simulateFaceDown) -9.81f else telemetry.rawZ
 
     Box(
         modifier = Modifier
@@ -117,8 +128,10 @@ fun PlaceZoneScreen(
     ) {
         if (hasCameraPermission && cameraAvailable) {
             CameraFeedBackground(
-                onLumaMeasured = onCameraLuma,
-                onCameraError = onCameraUnavailable,
+                onCameraError = { msg ->
+                    onLogError(msg)
+                    onCameraUnavailable()
+                },
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -149,7 +162,7 @@ fun PlaceZoneScreen(
                 transform = zoneTransform,
                 sensorPitchDeg = telemetry.pitchDeg,
                 sensorRollDeg = telemetry.rollDeg,
-                isFaceDownReady = effectiveFaceDown && effectiveStill,
+                isFaceDownReady = effectiveFaceDown,
                 onTransformGesture = onTransformGesture
             )
         }
@@ -164,7 +177,7 @@ fun PlaceZoneScreen(
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Row(
@@ -192,10 +205,11 @@ fun PlaceZoneScreen(
                     }
 
                     LiveSensorDebugPill(
+                        rawZ = effectiveZ,
                         tiltDeg = effectiveTilt,
                         isFaceDown = effectiveFaceDown,
-                        isStill = effectiveStill,
                         holdSeconds = faceDownHoldSeconds,
+                        onTap = onTopPillTap,
                         modifier = Modifier
                             .weight(1f)
                             .padding(horizontal = 8.dp)
@@ -221,8 +235,62 @@ fun PlaceZoneScreen(
                     }
                 }
 
+                // Visible Debug Panel (toggled with 5 taps on the top pill)
                 AnimatedVisibility(
-                    visible = showPlacementHint,
+                    visible = showDebugPanel,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    SensorDebugPanel(
+                        rawX = effectiveX,
+                        rawY = effectiveY,
+                        rawZ = effectiveZ,
+                        tiltDeg = effectiveTilt,
+                        baselineZ = telemetry.faceUpBaselineZ,
+                        permissionState = telemetry.sensorPermissionState,
+                        hasAccelerometer = telemetry.hasAccelerometer,
+                        recentErrors = recentErrors
+                    )
+                }
+
+                // Clear warning if sensors are unavailable / blocked in preview
+                AnimatedVisibility(
+                    visible = sensorsBlockedOrMissing,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = CrimsonViolation.copy(alpha = 0.22f),
+                        border = BorderStroke(1.dp, CrimsonViolation.copy(alpha = 0.75f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sensors_blocked_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = CrimsonViolation,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Open this app in its own browser tab / install the APK. Sensors are blocked in preview.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+
+                // 10-second placement hint
+                AnimatedVisibility(
+                    visible = showPlacementHint && !sensorsBlockedOrMissing,
                     enter = expandVertically() + fadeIn(),
                     exit = shrinkVertically() + fadeOut()
                 ) {
@@ -308,37 +376,35 @@ fun PlaceZoneScreen(
 
 @Composable
 private fun LiveSensorDebugPill(
+    rawZ: Float,
     tiltDeg: Int,
     isFaceDown: Boolean,
-    isStill: Boolean,
     holdSeconds: Float,
+    onTap: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val allPassing = isFaceDown && isStill
-    val borderColor = when {
-        allPassing -> EmeraldSuccess
-        isFaceDown || isStill -> AmberWarning.copy(alpha = 0.7f)
-        else -> CrimsonViolation.copy(alpha = 0.8f)
-    }
+    val borderColor = if (isFaceDown) EmeraldSuccess else CrimsonViolation.copy(alpha = 0.8f)
 
     Surface(
         shape = RoundedCornerShape(50),
         color = ObsidianBg.copy(alpha = 0.86f),
         border = BorderStroke(1.dp, borderColor),
-        modifier = modifier.testTag("sensor_debug_pill")
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onTap)
+            .testTag("sensor_debug_pill")
     ) {
+        val zFormatted = String.format(Locale.US, "%.1f", rawZ)
         val holdFormatted = String.format(Locale.US, "%.1f", holdSeconds)
         val annotated = buildAnnotatedString {
-            withStyle(SpanStyle(color = if (isFaceDown) EmeraldSuccess else CrimsonViolation, fontWeight = FontWeight.SemiBold)) {
-                append("Tilt ${tiltDeg}° ")
-                append(if (isFaceDown) "✓" else "✗ need 140°+")
-            }
-            withStyle(SpanStyle(color = TextSecondary)) {
-                append(" | ")
-            }
-            withStyle(SpanStyle(color = if (isStill) EmeraldSuccess else CrimsonViolation, fontWeight = FontWeight.SemiBold)) {
-                append("Still ")
-                append(if (isStill) "✓" else "✗")
+            withStyle(
+                SpanStyle(
+                    color = if (isFaceDown) EmeraldSuccess else CrimsonViolation,
+                    fontWeight = FontWeight.SemiBold
+                )
+            ) {
+                append("z=$zFormatted (${tiltDeg}°) ")
+                append(if (isFaceDown) "✓" else "✗ need z<-6")
             }
             withStyle(SpanStyle(color = TextSecondary)) {
                 append(" | ")
@@ -349,7 +415,7 @@ private fun LiveSensorDebugPill(
                     fontWeight = FontWeight.SemiBold
                 )
             ) {
-                append("Hold ${holdFormatted}s/1.5s")
+                append("Hold ${holdFormatted}s/1.0s")
             }
         }
 
@@ -359,15 +425,96 @@ private fun LiveSensorDebugPill(
             textAlign = TextAlign.Center,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 9.dp)
+                .padding(horizontal = 10.dp, vertical = 10.dp)
         )
     }
 }
 
 @Composable
+private fun SensorDebugPanel(
+    rawX: Float,
+    rawY: Float,
+    rawZ: Float,
+    tiltDeg: Int,
+    baselineZ: Float?,
+    permissionState: String,
+    hasAccelerometer: Boolean,
+    recentErrors: List<String>
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = CardSurface.copy(alpha = 0.94f),
+        border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("sensor_debug_panel")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.BugReport,
+                    contentDescription = null,
+                    tint = CyanAccent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "SENSOR DEBUG PANEL (5 taps to toggle)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CyanAccent
+                )
+            }
+            HorizontalDivider(color = SurfaceStroke, modifier = Modifier.padding(vertical = 2.dp))
+
+            val xyzText = String.format(
+                Locale.US,
+                "Raw x=%.2f  y=%.2f  z=%.2f m/s² | Tilt=%d°",
+                rawX, rawY, rawZ, tiltDeg
+            )
+            Text(text = xyzText, style = MaterialTheme.typography.labelSmall, color = TextPrimary)
+
+            val baseStr = baselineZ?.let { String.format(Locale.US, "%.2f", it) } ?: "Calibrating..."
+            Text(
+                text = "Face-up baseline z: $baseStr | Accelerometer: $hasAccelerometer",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary
+            )
+            Text(
+                text = "Sensor state: $permissionState | In iframe: No (Native Android)",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary
+            )
+            if (recentErrors.isNotEmpty()) {
+                HorizontalDivider(color = SurfaceStroke, modifier = Modifier.padding(vertical = 2.dp))
+                Text(
+                    text = "Last ${recentErrors.size} error(s):",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CrimsonViolation
+                )
+                recentErrors.forEach { err ->
+                    Text(
+                        text = "• $err",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextPrimary
+                    )
+                }
+            } else {
+                Text(
+                    text = "Errors caught: 0",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = EmeraldSuccess
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun CameraFeedBackground(
-    onLumaMeasured: (Float) -> Unit,
-    onCameraError: () -> Unit,
+    onCameraError: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -377,7 +524,6 @@ private fun CameraFeedBackground(
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
     }
-    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
 
     DisposableEffect(lifecycleOwner) {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
@@ -389,34 +535,6 @@ private fun CameraFeedBackground(
                 val preview = Preview.Builder().build().also {
                     it.surfaceProvider = previewView.surfaceProvider
                 }
-                val imageAnalysis = ImageAnalysis.Builder()
-                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .build()
-                    .also { analysis ->
-                        analysis.setAnalyzer(analysisExecutor) { imageProxy ->
-                            try {
-                                val buffer = imageProxy.planes.firstOrNull()?.buffer
-                                if (buffer != null) {
-                                    buffer.rewind()
-                                    var sum = 0L
-                                    var count = 0
-                                    val step = 16
-                                    var idx = 0
-                                    val limit = buffer.remaining()
-                                    while (idx < limit) {
-                                        sum += (buffer.get(idx).toInt() and 0xFF)
-                                        count++
-                                        idx += step
-                                    }
-                                    if (count > 0) {
-                                        onLumaMeasured(sum.toFloat() / count)
-                                    }
-                                }
-                            } finally {
-                                imageProxy.close()
-                            }
-                        }
-                    }
 
                 val selector = when {
                     cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) ->
@@ -427,27 +545,26 @@ private fun CameraFeedBackground(
                 }
 
                 if (selector == null) {
-                    onCameraError()
+                    onCameraError("No hardware camera found on device.")
                 } else {
                     cameraProvider.unbindAll()
                     cameraProvider.bindToLifecycle(
                         lifecycleOwner,
                         selector,
-                        preview,
-                        imageAnalysis
+                        preview
                     )
                 }
-            } catch (_: Throwable) {
-                onCameraError()
+            } catch (t: Throwable) {
+                onCameraError("Camera bind error: ${t.message ?: t.javaClass.simpleName}")
             }
         }, mainExecutor)
 
         onDispose {
             try {
                 cameraProviderFuture.get().unbindAll()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                onCameraError("Camera stop error: ${t.message ?: t.javaClass.simpleName}")
             }
-            analysisExecutor.shutdown()
         }
     }
 
@@ -493,14 +610,5 @@ private fun OpticalRadarFallbackBackground(modifier: Modifier = Modifier) {
                 y += step
             }
         }
-        Text(
-            text = "Camera feed off • Accelerometer active",
-            style = MaterialTheme.typography.labelSmall,
-            color = TextSecondary,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(top = 74.dp)
-        )
     }
 }

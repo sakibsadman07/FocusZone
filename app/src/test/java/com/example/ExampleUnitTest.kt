@@ -92,15 +92,14 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun faceDownTiltCalculationMatchesGravityDirection() {
-        // Face-up (+9.81) -> 0 deg; Face-down (-9.81) -> 180 deg; -7.5 m/s^2 -> ~140 deg
-        val tiltFaceUp = kotlin.math.acos(1.0) * 180.0 / kotlin.math.PI
-        val tiltFaceDown = kotlin.math.acos(-1.0) * 180.0 / kotlin.math.PI
-        val tiltAtMinus7_6 = kotlin.math.acos(-7.6 / 9.81) * 180.0 / kotlin.math.PI
+    fun faceDownDetectionAcceptsNegativeSixAndAutoCalibratedSignFlip() {
+        // Standard Android face-down: z < -6
+        assertTrue(FocusSensorMonitor.evaluateFaceDown(z = -6.5f, baselineZ = 9.8f))
+        assertFalse(FocusSensorMonitor.evaluateFaceDown(z = -5.5f, baselineZ = 9.8f))
+        assertFalse(FocusSensorMonitor.evaluateFaceDown(z = 9.8f, baselineZ = 9.8f))
 
-        assertEquals(0.0, tiltFaceUp, 0.01)
-        assertEquals(180.0, tiltFaceDown, 0.01)
-        assertTrue(tiltAtMinus7_6 > FocusSensorMonitor.FACE_DOWN_TILT_THRESHOLD)
-        assertEquals(-7.0f, FocusSensorMonitor.FACE_DOWN_GZ_THRESHOLD, 0.01f)
+        // Inverted hardware sensor: face-up baseline was -9.5, flipped face-down gives +7.2
+        assertTrue(FocusSensorMonitor.evaluateFaceDown(z = 7.2f, baselineZ = -9.5f))
+        assertFalse(FocusSensorMonitor.evaluateFaceDown(z = 5.2f, baselineZ = -9.5f))
     }
 }

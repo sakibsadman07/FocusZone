@@ -51,6 +51,8 @@ data class FocusUiState(
     val showWalletSheet: Boolean = false,
     val showSettingsSheet: Boolean = false,
     val simulateFaceDown: Boolean = false,
+    val showDebugPanel: Boolean = false,
+    val sensorsBlockedOrMissing: Boolean = false,
     val zoneTransform: ZoneTransform = ZoneTransform(),
     val faceDownHoldSeconds: Float = 0f,
     val showPlacementHint: Boolean = false,
@@ -59,20 +61,24 @@ data class FocusUiState(
     val elapsedFocusedSeconds: Int = 0,
     val liveCreditsEarned: Double = 0.0,
     val isPaused: Boolean = false,
+    val startedManually: Boolean = false,
     val violationsCount: Int = 0,
     val chancesLeft: Int = 3,
-    val cameraLuma: Float = 128f,
     val cameraAvailable: Boolean = true,
     val activePassRemainingSeconds: Int = 0,
-    val walletFeedbackMessage: String? = null
+    val walletFeedbackMessage: String? = null,
+    val recentErrors: List<String> = emptyList()
 )
 
 class FocusViewModel(application: Application) : AndroidViewModel(application) {
 
     private val database = FocusDatabase.getInstance(application)
     private val repository = FocusRepository(database.focusDao())
-    private val sensorMonitor = FocusSensorMonitor(application)
     private val feedbackEngine = FeedbackEngine(application)
+    private val sensorMonitor = FocusSensorMonitor(
+        context = application,
+        onError = { msg -> logError(msg) }
+    )
 
     val wallet: StateFlow<UserWalletEntity> = repository.walletFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserWalletEntity())
@@ -93,38 +99,70 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
     private var sensorWatchJob: Job? = null
 
     private var placeZoneEnteredElapsedMs: Long = 0L
-    private var faceDownSteadySinceMs: Long? = null
+    private var faceDownSinceMs: Long? = null
     private var recoverySteadySinceMs: Long? = null
     private var violationConditionSinceMs: Long? = null
     private var activeGraceUntilElapsedMs: Long = 0L
 
-    // Timestamp-based session tracking (immune to timer throttling)
+    private var pillTapCount = 0
+    private var lastPillTapElapsedMs = 0L
+
+    // Timestamp-based session tracking (independent of camera/visibility/frame throttling)
     private var sessionAnchorElapsedMs: Long = 0L
     private var accumulatedPausedMs: Long = 0L
     private var pauseStartedElapsedMs: Long? = null
 
     init {
         viewModelScope.launch {
-            repository.ensureInitialized()
+            try {
+                repository.ensureInitialized()
+            } catch (t: Throwable) {
+                logError("DB init error: ${t.message ?: t.javaClass.simpleName}")
+            }
         }
         startPassCountdownTicker()
+    }
+
+    fun logError(message: String) {
+        _uiState.update { state ->
+            val updated = (listOf(message) + state.recentErrors).take(5)
+            state.copy(recentErrors = updated)
+        }
     }
 
     private fun startPassCountdownTicker() {
         viewModelScope.launch {
             while (true) {
-                val endsAt = wallet.value.activeScreenTimeEndsAtMillis
-                val remaining = ((endsAt - System.currentTimeMillis()) / 1000L).toInt().coerceAtLeast(0)
-                if (_uiState.value.activePassRemainingSeconds != remaining) {
-                    _uiState.update { it.copy(activePassRemainingSeconds = remaining) }
+                try {
+                    val endsAt = wallet.value.activeScreenTimeEndsAtMillis
+                    val remaining = ((endsAt - System.currentTimeMillis()) / 1000L).toInt().coerceAtLeast(0)
+                    if (_uiState.value.activePassRemainingSeconds != remaining) {
+                        _uiState.update { it.copy(activePassRemainingSeconds = remaining) }
+                    }
+                } catch (t: Throwable) {
+                    logError("Wallet ticker error: ${t.message}")
                 }
                 delay(1000L)
             }
         }
     }
 
+    fun onTopPillTapped() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastPillTapElapsedMs > 2500L) {
+            pillTapCount = 1
+        } else {
+            pillTapCount++
+        }
+        lastPillTapElapsedMs = now
+        if (pillTapCount >= 5) {
+            pillTapCount = 0
+            _uiState.update { it.copy(showDebugPanel = !it.showDebugPanel) }
+        }
+    }
+
     fun selectPresetMinutes(minutes: Int) {
-        feedbackEngine.playTapHaptic()
+        safeHaptic { feedbackEngine.playTapHaptic() }
         _uiState.update {
             it.copy(
                 selectedDurationMinutes = minutes,
@@ -143,7 +181,7 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openPermissionExplainer() {
-        feedbackEngine.playTapHaptic()
+        safeHaptic { feedbackEngine.playTapHaptic() }
         _uiState.update { it.copy(showPermissionExplainer = true) }
     }
 
@@ -152,7 +190,7 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openWalletSheet() {
-        feedbackEngine.playTapHaptic()
+        safeHaptic { feedbackEngine.playTapHaptic() }
         _uiState.update { it.copy(showWalletSheet = true, walletFeedbackMessage = null) }
     }
 
@@ -161,7 +199,7 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openSettingsSheet() {
-        feedbackEngine.playTapHaptic()
+        safeHaptic { feedbackEngine.playTapHaptic() }
         _uiState.update { it.copy(showSettingsSheet = true) }
     }
 
@@ -170,21 +208,26 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setSimulateFaceDown(enabled: Boolean) {
-        feedbackEngine.playTapHaptic()
+        safeHaptic { feedbackEngine.playTapHaptic() }
         _uiState.update { it.copy(simulateFaceDown = enabled) }
     }
 
     fun startPlaceZone() {
-        feedbackEngine.playTapHaptic()
+        safeHaptic { feedbackEngine.playTapHaptic() }
         val totalSeconds = _uiState.value.selectedDurationMinutes * 60
         placeZoneEnteredElapsedMs = SystemClock.elapsedRealtime()
-        faceDownSteadySinceMs = null
+        faceDownSinceMs = null
         recoverySteadySinceMs = null
         violationConditionSinceMs = null
+        pillTapCount = 0
+
+        sensorMonitor.resetCalibration()
+
         _uiState.update {
             it.copy(
                 screen = FocusScreen.PlaceZone,
                 showPermissionExplainer = false,
+                sensorsBlockedOrMissing = !sensorMonitor.telemetry.value.hasAccelerometer,
                 zoneTransform = ZoneTransform(),
                 faceDownHoldSeconds = 0f,
                 showPlacementHint = false,
@@ -193,6 +236,7 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
                 elapsedFocusedSeconds = 0,
                 liveCreditsEarned = 0.0,
                 isPaused = false,
+                startedManually = false,
                 violationsCount = 0,
                 chancesLeft = 3
             )
@@ -202,7 +246,7 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startManually() {
         if (_uiState.value.screen !is FocusScreen.PlaceZone) return
-        enterLockedIn()
+        beginLockedSession(startedManually = true)
     }
 
     fun simulateViolationForTesting() {
@@ -231,12 +275,8 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resetZoneTransform() {
-        feedbackEngine.playTapHaptic()
+        safeHaptic { feedbackEngine.playTapHaptic() }
         _uiState.update { it.copy(zoneTransform = ZoneTransform()) }
-    }
-
-    fun onCameraLumaChanged(luma: Float) {
-        _uiState.update { it.copy(cameraLuma = luma, cameraAvailable = true) }
     }
 
     fun onCameraUnavailable() {
@@ -244,7 +284,7 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exitToHome() {
-        feedbackEngine.playTapHaptic()
+        safeHaptic { feedbackEngine.playTapHaptic() }
         stopSessionWork()
         _uiState.update {
             it.copy(
@@ -252,13 +292,14 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
                 isPaused = false,
                 lockInProgress = 0f,
                 faceDownHoldSeconds = 0f,
-                showPlacementHint = false
+                showPlacementHint = false,
+                sensorsBlockedOrMissing = false
             )
         }
     }
 
     fun togglePause() {
-        feedbackEngine.playTapHaptic()
+        safeHaptic { feedbackEngine.playTapHaptic() }
         val now = SystemClock.elapsedRealtime()
         val nowPaused = !_uiState.value.isPaused
         if (nowPaused) {
@@ -275,26 +316,31 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun finishEarlyAndExit() {
-        feedbackEngine.playTapHaptic()
+        safeHaptic { feedbackEngine.playTapHaptic() }
         val elapsed = _uiState.value.elapsedFocusedSeconds
         val planned = _uiState.value.selectedDurationMinutes * 60
         val violations = _uiState.value.violationsCount
         stopSessionWork()
         viewModelScope.launch {
-            if (elapsed >= 60) {
-                val earned = ((elapsed / 60.0) * FocusRepository.CREDITS_PER_MINUTE * 100.0).roundToInt() / 100.0
-                val streak = repository.recordCompletedSession(planned, elapsed, earned, violations)
-                feedbackEngine.playCompleteFeedback()
-                _uiState.update {
-                    it.copy(
-                        screen = FocusScreen.SessionComplete(
-                            focusedSeconds = elapsed,
-                            creditsEarned = earned,
-                            streak = streak
+            try {
+                if (elapsed >= 60) {
+                    val earned = ((elapsed / 60.0) * FocusRepository.CREDITS_PER_MINUTE * 100.0).roundToInt() / 100.0
+                    val streak = repository.recordCompletedSession(planned, elapsed, earned, violations)
+                    safeHaptic { feedbackEngine.playCompleteFeedback() }
+                    _uiState.update {
+                        it.copy(
+                            screen = FocusScreen.SessionComplete(
+                                focusedSeconds = elapsed,
+                                creditsEarned = earned,
+                                streak = streak
+                            )
                         )
-                    )
+                    }
+                } else {
+                    _uiState.update { it.copy(screen = FocusScreen.Home) }
                 }
-            } else {
+            } catch (t: Throwable) {
+                logError("Finish session error: ${t.message ?: t.javaClass.simpleName}")
                 _uiState.update { it.copy(screen = FocusScreen.Home) }
             }
         }
@@ -303,7 +349,7 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
     fun resumeFromViolation() {
         val currentScreen = _uiState.value.screen
         if (currentScreen is FocusScreen.Violation && !currentScreen.failed) {
-            feedbackEngine.playTapHaptic()
+            safeHaptic { feedbackEngine.playTapHaptic() }
             val now = SystemClock.elapsedRealtime()
             pauseStartedElapsedMs?.let { pausedAt ->
                 accumulatedPausedMs += (now - pausedAt).coerceAtLeast(0L)
@@ -322,30 +368,42 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun redeemPass(minutes: Int, costCredits: Double) {
-        feedbackEngine.playTapHaptic()
+        safeHaptic { feedbackEngine.playTapHaptic() }
         viewModelScope.launch {
-            val ok = repository.redeemScreenTimePass(minutes, costCredits)
-            _uiState.update {
-                it.copy(
-                    walletFeedbackMessage = if (ok) {
-                        "Unlocked $minutes min Screen Time pass!"
-                    } else {
-                        "Not enough credits yet. Complete a focus session to earn more."
-                    }
-                )
-            }
-            if (ok) {
-                feedbackEngine.playCompleteFeedback()
+            try {
+                val ok = repository.redeemScreenTimePass(minutes, costCredits)
+                _uiState.update {
+                    it.copy(
+                        walletFeedbackMessage = if (ok) {
+                            "Unlocked $minutes min Screen Time pass!"
+                        } else {
+                            "Not enough credits yet. Complete a focus session to earn more."
+                        }
+                    )
+                }
+                if (ok) {
+                    safeHaptic { feedbackEngine.playCompleteFeedback() }
+                }
+            } catch (t: Throwable) {
+                logError("Redeem error: ${t.message ?: t.javaClass.simpleName}")
             }
         }
     }
 
     private fun startSensorsAndWatch() {
-        sensorMonitor.start()
+        try {
+            sensorMonitor.start()
+        } catch (t: Throwable) {
+            logError("Sensor start error: ${t.message ?: t.javaClass.simpleName}")
+        }
         sensorWatchJob?.cancel()
         sensorWatchJob = viewModelScope.launch {
             while (true) {
-                evaluateSensors()
+                try {
+                    evaluateSensors()
+                } catch (t: Throwable) {
+                    logError("Sensor loop error: ${t.message ?: t.javaClass.simpleName}")
+                }
                 delay(100L)
             }
         }
@@ -356,14 +414,16 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
         return if (_uiState.value.simulateFaceDown) {
             raw.copy(
                 hasAccelerometer = true,
-                gravityX = 0f,
-                gravityY = 0f,
-                gravityZ = -9.81f,
-                linearMotionMagnitude = 0.05f,
+                sensorPermissionState = "Simulated (Developer Mode)",
+                hasReceivedReading = true,
+                rawX = 0f,
+                rawY = 0f,
+                rawZ = -9.81f,
                 tiltDeg = 180f,
+                faceUpBaselineZ = raw.faceUpBaselineZ ?: 9.81f,
+                linearDelta = 0.02f,
                 isFaceDown = true,
-                isFaceUp = false,
-                isStill = true
+                isFaceUp = false
             )
         } else {
             raw
@@ -377,29 +437,35 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
 
         when (val screen = state.screen) {
             is FocusScreen.PlaceZone -> {
-                val showHint = !state.showPlacementHint && (now - placeZoneEnteredElapsedMs >= PLACEMENT_HINT_DELAY_MS)
-                val placedFaceDownAndStill = telemetry.isFaceDown && telemetry.isStill
+                val elapsedOnScreen = now - placeZoneEnteredElapsedMs
+                val showHint = !state.showPlacementHint && elapsedOnScreen >= PLACEMENT_HINT_DELAY_MS
+                val blockedOrMissing = !state.simulateFaceDown &&
+                    (!telemetry.hasAccelerometer || (elapsedOnScreen >= 2500L && !telemetry.hasReceivedReading))
 
-                if (placedFaceDownAndStill) {
-                    val since = faceDownSteadySinceMs ?: now.also { faceDownSteadySinceMs = it }
+                if (telemetry.isFaceDown) {
+                    val since = faceDownSinceMs ?: now.also { faceDownSinceMs = it }
                     val heldMs = (now - since).coerceAtLeast(0L)
                     val holdSec = (heldMs / 1000f).coerceAtMost(REQUIRED_HOLD_SECONDS)
+
                     _uiState.update {
                         it.copy(
                             faceDownHoldSeconds = holdSec,
-                            showPlacementHint = showHint || it.showPlacementHint
+                            showPlacementHint = showHint || it.showPlacementHint,
+                            sensorsBlockedOrMissing = blockedOrMissing
                         )
                     }
+
                     if (heldMs >= REQUIRED_HOLD_MS) {
-                        enterLockedIn()
+                        beginLockedSession(startedManually = false)
                     }
                 } else {
-                    faceDownSteadySinceMs = null
-                    if (state.faceDownHoldSeconds != 0f || showHint) {
+                    faceDownSinceMs = null
+                    if (state.faceDownHoldSeconds != 0f || showHint || state.sensorsBlockedOrMissing != blockedOrMissing) {
                         _uiState.update {
                             it.copy(
                                 faceDownHoldSeconds = 0f,
-                                showPlacementHint = showHint || it.showPlacementHint
+                                showPlacementHint = showHint || it.showPlacementHint,
+                                sensorsBlockedOrMissing = blockedOrMissing
                             )
                         }
                     }
@@ -407,8 +473,8 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             is FocusScreen.ActiveSession -> {
-                if (!state.isPaused && now >= activeGraceUntilElapsedMs) {
-                    val movedTooMuch = telemetry.linearMotionMagnitude > FocusSensorMonitor.VIOLATION_MOTION_THRESHOLD
+                if (!state.startedManually && !state.simulateFaceDown && !state.isPaused && now >= activeGraceUntilElapsedMs) {
+                    val movedTooMuch = telemetry.linearDelta > FocusSensorMonitor.VIOLATION_DELTA_THRESHOLD
                     val flippedFaceUp = telemetry.isFaceUp
                     if (movedTooMuch || flippedFaceUp) {
                         val since = violationConditionSinceMs ?: now.also { violationConditionSinceMs = it }
@@ -426,10 +492,10 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
 
             is FocusScreen.Violation -> {
                 if (!screen.failed) {
-                    val steadyFaceDown = telemetry.isFaceDown && telemetry.isStill
+                    val steadyFaceDown = telemetry.isFaceDown && telemetry.linearDelta < 1.2f
                     if (steadyFaceDown) {
                         val since = recoverySteadySinceMs ?: now.also { recoverySteadySinceMs = it }
-                        if (now - since >= 1400L) {
+                        if (now - since >= 1000L) {
                             resumeFromViolation()
                         }
                     } else {
@@ -442,10 +508,10 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun enterLockedIn() {
+    private fun beginLockedSession(startedManually: Boolean) {
         if (_uiState.value.screen !is FocusScreen.PlaceZone) return
-        // Vibrate once & switch immediately to Locked In screen (camera unbinds automatically)
-        feedbackEngine.playLockFeedback()
+
+        // 1. Immediately start timestamp-based timer BEFORE switching screens or touching camera
         val now = SystemClock.elapsedRealtime()
         sessionAnchorElapsedMs = now
         accumulatedPausedMs = 0L
@@ -457,23 +523,32 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 screen = FocusScreen.LockedIn,
                 lockInProgress = 0f,
-                faceDownHoldSeconds = REQUIRED_HOLD_SECONDS
+                faceDownHoldSeconds = REQUIRED_HOLD_SECONDS,
+                startedManually = startedManually
             )
         }
 
-        // Start timestamp-based countdown immediately so it doesn't depend on screen/camera visibility
         startSessionCountdown()
 
+        // 2. Vibrate once & play lock sound inside try/catch so audio/vibrator errors never block timer
+        safeHaptic { feedbackEngine.playLockFeedback() }
+
+        // 3. Animate LockedIn ring briefly then display ActiveSession
         lockInJob?.cancel()
         lockInJob = viewModelScope.launch {
-            val totalSteps = 18
-            for (step in 1..totalSteps) {
-                delay(100L)
-                if (_uiState.value.screen !is FocusScreen.LockedIn) return@launch
-                _uiState.update { it.copy(lockInProgress = step.toFloat() / totalSteps) }
-            }
-            if (_uiState.value.screen is FocusScreen.LockedIn) {
-                activeGraceUntilElapsedMs = SystemClock.elapsedRealtime() + 1200L
+            try {
+                val totalSteps = 14
+                for (step in 1..totalSteps) {
+                    delay(90L)
+                    if (_uiState.value.screen !is FocusScreen.LockedIn) return@launch
+                    _uiState.update { it.copy(lockInProgress = step.toFloat() / totalSteps) }
+                }
+                if (_uiState.value.screen is FocusScreen.LockedIn) {
+                    activeGraceUntilElapsedMs = SystemClock.elapsedRealtime() + 1200L
+                    _uiState.update { it.copy(screen = FocusScreen.ActiveSession, isPaused = false) }
+                }
+            } catch (t: Throwable) {
+                logError("Lock-in transition error: ${t.message ?: t.javaClass.simpleName}")
                 _uiState.update { it.copy(screen = FocusScreen.ActiveSession, isPaused = false) }
             }
         }
@@ -486,35 +561,38 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.value.screen is FocusScreen.ActiveSession ||
                 (_uiState.value.screen is FocusScreen.Violation && !(_uiState.value.screen as FocusScreen.Violation).failed)
             ) {
-                val state = _uiState.value
-                val now = SystemClock.elapsedRealtime()
-                val pausedExtra = if (state.isPaused || state.screen is FocusScreen.Violation) {
-                    pauseStartedElapsedMs?.let { (now - it).coerceAtLeast(0L) } ?: 0L
-                } else {
-                    0L
+                try {
+                    val state = _uiState.value
+                    val now = SystemClock.elapsedRealtime()
+                    val pausedExtra = if (state.isPaused || state.screen is FocusScreen.Violation) {
+                        pauseStartedElapsedMs?.let { (now - it).coerceAtLeast(0L) } ?: 0L
+                    } else {
+                        0L
+                    }
+
+                    val activeElapsedMs = (now - sessionAnchorElapsedMs - accumulatedPausedMs - pausedExtra)
+                        .coerceAtLeast(0L)
+                    val plannedTotalSec = state.selectedDurationMinutes * 60
+                    val elapsedSec = (activeElapsedMs / 1000L).toInt().coerceAtMost(plannedTotalSec)
+                    val remainingSec = (plannedTotalSec - elapsedSec).coerceAtLeast(0)
+                    val liveCredits = ((activeElapsedMs / 60_000.0) * FocusRepository.CREDITS_PER_MINUTE * 100.0)
+                        .roundToInt() / 100.0
+
+                    _uiState.update {
+                        it.copy(
+                            remainingSeconds = remainingSec,
+                            elapsedFocusedSeconds = elapsedSec,
+                            liveCreditsEarned = liveCredits
+                        )
+                    }
+
+                    if (remainingSec <= 0 && !state.isPaused && state.screen !is FocusScreen.Violation) {
+                        completeSession(plannedTotalSec, elapsedSec, liveCredits, state.violationsCount)
+                        return@launch
+                    }
+                } catch (t: Throwable) {
+                    logError("Timer tick error: ${t.message ?: t.javaClass.simpleName}")
                 }
-
-                val activeElapsedMs = (now - sessionAnchorElapsedMs - accumulatedPausedMs - pausedExtra)
-                    .coerceAtLeast(0L)
-                val plannedTotalSec = state.selectedDurationMinutes * 60
-                val elapsedSec = (activeElapsedMs / 1000L).toInt().coerceAtMost(plannedTotalSec)
-                val remainingSec = (plannedTotalSec - elapsedSec).coerceAtLeast(0)
-                val liveCredits = ((activeElapsedMs / 60_000.0) * FocusRepository.CREDITS_PER_MINUTE * 100.0)
-                    .roundToInt() / 100.0
-
-                _uiState.update {
-                    it.copy(
-                        remainingSeconds = remainingSec,
-                        elapsedFocusedSeconds = elapsedSec,
-                        liveCreditsEarned = liveCredits
-                    )
-                }
-
-                if (remainingSec <= 0 && !state.isPaused && state.screen !is FocusScreen.Violation) {
-                    completeSession(plannedTotalSec, elapsedSec, liveCredits, state.violationsCount)
-                    return@launch
-                }
-
                 delay(200L)
             }
         }
@@ -525,7 +603,7 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
         val newViolations = state.violationsCount + 1
         val newChancesLeft = (3 - newViolations).coerceAtLeast(0)
         val failed = newViolations >= 3
-        feedbackEngine.playViolationFeedback()
+        safeHaptic { feedbackEngine.playViolationFeedback() }
         recoverySteadySinceMs = null
         pauseStartedElapsedMs = SystemClock.elapsedRealtime()
 
@@ -542,7 +620,11 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             viewModelScope.launch {
-                repository.recordFailedSession(planned, focused, newViolations)
+                try {
+                    repository.recordFailedSession(planned, focused, newViolations)
+                } catch (t: Throwable) {
+                    logError("Failed session save error: ${t.message}")
+                }
             }
         } else {
             _uiState.update {
@@ -562,23 +644,44 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
         violations: Int
     ) {
         stopSessionWork()
-        feedbackEngine.playCompleteFeedback()
+        safeHaptic { feedbackEngine.playCompleteFeedback() }
         viewModelScope.launch {
-            val streak = repository.recordCompletedSession(
-                plannedDurationSeconds = plannedSec,
-                focusedSeconds = focusedSec,
-                creditsEarned = creditsEarned,
-                violationsCount = violations
-            )
-            _uiState.update {
-                it.copy(
-                    screen = FocusScreen.SessionComplete(
-                        focusedSeconds = focusedSec,
-                        creditsEarned = creditsEarned,
-                        streak = streak
-                    )
+            try {
+                val streak = repository.recordCompletedSession(
+                    plannedDurationSeconds = plannedSec,
+                    focusedSeconds = focusedSec,
+                    creditsEarned = creditsEarned,
+                    violationsCount = violations
                 )
+                _uiState.update {
+                    it.copy(
+                        screen = FocusScreen.SessionComplete(
+                            focusedSeconds = focusedSec,
+                            creditsEarned = creditsEarned,
+                            streak = streak
+                        )
+                    )
+                }
+            } catch (t: Throwable) {
+                logError("Complete session save error: ${t.message}")
+                _uiState.update {
+                    it.copy(
+                        screen = FocusScreen.SessionComplete(
+                            focusedSeconds = focusedSec,
+                            creditsEarned = creditsEarned,
+                            streak = 1
+                        )
+                    )
+                }
             }
+        }
+    }
+
+    private fun safeHaptic(block: () -> Unit) {
+        try {
+            block()
+        } catch (t: Throwable) {
+            logError("Feedback error: ${t.message ?: t.javaClass.simpleName}")
         }
     }
 
@@ -586,8 +689,12 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
         timerJob?.cancel()
         lockInJob?.cancel()
         sensorWatchJob?.cancel()
-        sensorMonitor.stop()
-        faceDownSteadySinceMs = null
+        try {
+            sensorMonitor.stop()
+        } catch (t: Throwable) {
+            logError("Sensor stop error: ${t.message ?: t.javaClass.simpleName}")
+        }
+        faceDownSinceMs = null
         recoverySteadySinceMs = null
         violationConditionSinceMs = null
         pauseStartedElapsedMs = null
@@ -599,8 +706,8 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
-        const val REQUIRED_HOLD_MS = 1500L
-        const val REQUIRED_HOLD_SECONDS = 1.5f
+        const val REQUIRED_HOLD_MS = 1000L
+        const val REQUIRED_HOLD_SECONDS = 1.0f
         const val VIOLATION_HYSTERESIS_MS = 500L
         const val PLACEMENT_HINT_DELAY_MS = 10_000L
     }
